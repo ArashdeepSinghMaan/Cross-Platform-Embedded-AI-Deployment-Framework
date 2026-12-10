@@ -1,0 +1,34 @@
+# Model export / preprocessing configuration.
+# Every field here is recorded in the artifact manifest so results are reproducible.
+
+model:
+  name: tiny_cnn            # built-in demo model; replace with your own architecture
+  checkpoint: null          # path to a state_dict or TorchScript file; null = random weights (demo only)
+  num_classes: 10
+  opset: 17                 # 17 keeps TensorRT 8.6 (JetPack 5) compatible; TRT 10 accepts newer.
+                            # export_onnx.py fails over to the TorchScript exporter if dynamo can't hit it.
+
+input:
+  name: input
+  layout: NCHW
+  batch: 1
+  channels: 3
+  height: 224
+  width: 224
+  dynamic_batch: false
+
+output:
+  name: logits
+
+preprocessing:
+  color_order: RGB          # order expected by the model
+  scale: 0.00392156862745098   # 1/255
+  mean: [0.485, 0.456, 0.406]
+  std: [0.229, 0.224, 0.225]
+  resize: bilinear
+
+validation:
+  num_samples: 8
+  seed: 0
+  atol: 1.0e-4
+  rtol: 1.0e-3

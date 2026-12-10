@@ -1,0 +1,25 @@
+# Qualcomm AI Engine Direct (QNN) configuration — PLANNED, NOT IMPLEMENTED.
+#
+# This file records the parameters a QNN feasibility study needs to pin down.
+# No QNN backend code exists in src/ yet. Do not describe QNN or HTP execution as
+# working until a model has been converted, run on a supported target and validated.
+# See docs/deployment_qualcomm.md.
+
+backend: qnn
+status: planned
+
+target:
+  soc: null                 # e.g. the exact Snapdragon SoC on your device
+  os: null                  # Android / Linux / QNX
+  qnn_sdk: null             # exact QAIRT / QNN SDK version
+  backend_lib: null         # e.g. libQnnHtp.so (HTP) or libQnnCpu.so (CPU reference)
+  htp_arch: null            # HTP architecture version supported by the SoC, if any
+
+conversion:
+  source_model: models/onnx/model.onnx
+  quantization: null        # e.g. int8 activations/weights; confirm the scheme the target supports
+  calibration_list: null    # input list file used by the converter for quantization
+
+validation:
+  reference: onnxruntime    # compare QNN outputs against ONNX Runtime FP32
+  atol: null                # set per precision once measured

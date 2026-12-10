@@ -1,0 +1,19 @@
+# Jetson build/run image for the TensorRT backend.
+#
+# Choose the base tag that matches the L4T release on your device
+# (`cat /etc/nv_tegra_release`); container and host L4T versions must match.
+# The tag below is an EXAMPLE for JetPack 6 / L4T r36 — verify it on NGC.
+#
+#   docker build -f docker/Dockerfile.jetson -t edgeai-jetson .
+#   docker run --rm -it --runtime nvidia -v "$PWD":/work -w /work edgeai-jetson
+ARG BASE_IMAGE=nvcr.io/nvidia/l4t-tensorrt:r10.3.0-devel
+FROM ${BASE_IMAGE}
+
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      build-essential cmake git python3-pip \
+    && rm -rf /var/lib/apt/lists/*
+RUN pip3 install --no-cache-dir numpy pyyaml onnx pytest
+
+WORKDIR /work
+CMD ["bash", "-c", "cmake -S . -B build -DENABLE_TENSORRT=ON && cmake --build build -j && ctest --test-dir build && bash"]

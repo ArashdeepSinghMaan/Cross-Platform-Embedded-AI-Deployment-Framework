@@ -1,570 +1,308 @@
-# Cross-Platform-Embedded-AI-Deployment-Framework
+# Cross-Platform Embedded AI Deployment Framework
 
-A portfolio project for building, validating, benchmarking, and
-packaging computer-vision models across embedded inference platforms.
+A portfolio project for building, validating, benchmarking and packaging computer-vision models
+across embedded inference platforms.
 
-> **Project status:** Proposed implementation / active development plan.
-> This README describes the target architecture and staged roadmap; it
-> does not imply that every backend or feature is already implemented.
+> **Project status: active development.** The host tooling, the C++ core and the test suite are
+> implemented and pass. The TensorRT backend is implemented and compiles against the TensorRT 10.3
+> and 8.6 headers, **but has not yet been run on Jetson hardware**. The Qualcomm QNN backend is a
+> **planned feasibility study**; there is no QNN code yet. See [Current status](#16-current-status-checklist).
 
-## 1. Project Overview
+---
 
-The goal is to create a reusable deployment framework that takes a
-trained model and provides a consistent path from model export to
-embedded inference and performance evaluation.
+## 1. Project overview
 
-The first target is NVIDIA Jetson using ONNX and TensorRT. A second
-backend is planned for Qualcomm platforms using Qualcomm AI Engine
-Direct (QNN), with HTP acceleration where supported by the target device
-and SDK. The framework is designed around a common C++ inference
-interface so that model execution can be changed without rewriting
-application-level preprocessing, postprocessing, and validation logic.
+The framework takes a trained model through one consistent path: export → validation → embedded
+inference → measurement → versioned package.
 
-The project focuses on practical embedded-AI engineering:
+The first target is **NVIDIA Jetson** (ONNX + TensorRT). A second backend is planned for
+**Qualcomm** platforms using Qualcomm AI Engine Direct (QNN), with HTP acceleration where the
+device and SDK support it. Application code talks to a common C++ interface, so you can swap the
+runtime without rewriting preprocessing, postprocessing or validation.
 
--   Model export and ONNX validation.
--   Runtime/backend abstraction.
--   FP32, FP16, and INT8 deployment experiments.
--   Quantization-aware evaluation and calibration workflows.
--   ARM64 build and deployment practices.
--   Accuracy, latency, throughput, and memory measurement.
--   Reproducible model artifacts and automated regression tests.
+Focus areas: ONNX export and validation, runtime abstraction, FP32/FP16/INT8 experiments,
+calibration workflows, ARM64 builds, accuracy/latency/throughput/memory measurement, reproducible
+artifacts and automated regression tests.
 
-## 2. Goals and Non-Goals
+## 2. Goals and non-goals
 
-### Goals
+**Goals**
+- A repeatable PyTorch → ONNX export workflow ✅
+- ONNX validation before deployment ✅
+- A common C++ interface for multiple runtimes ✅ (v0)
+- A TensorRT backend, benchmarked on Jetson: 🟡 implemented, awaiting hardware run
+- A QNN backend once a supported Qualcomm device + SDK is available: ⏳ planned
+- Accuracy and performance comparison across backends and precisions: 🟡 tooling ready
+- Automated tests for preprocessing, inference outputs and regressions ✅
+- Documentation of setup, limitations and methodology ✅
 
-1.  Establish a repeatable PyTorch-to-ONNX export workflow.
-2.  Validate ONNX models before target deployment.
-3.  Provide a common C++ interface for multiple inference runtimes.
-4.  Implement and benchmark a TensorRT backend on Jetson.
-5.  Add a QNN backend when a supported Qualcomm device, SDK, and runtime
-    are available.
-6.  Compare numerical accuracy and performance across backends and
-    precisions.
-7.  Build automated tests for preprocessing, inference outputs, and
-    deployment regressions.
-8.  Document target-specific setup, limitations, and benchmark
-    methodology.
+**Non-goals**
+- Not a production-certified automotive software stack.
+- No claim of AUTOSAR, ISO 26262, QNX or Qualcomm HTP production experience.
+- Does not assume that a Qualcomm HTP target is available; HTP execution must be verified on hardware.
+- Does not promise identical performance across SoCs, runtime versions or architectures.
 
-### Non-Goals
+## 3. Architecture
 
--   This project is not a production-certified automotive software
-    stack.
--   It does not claim AUTOSAR, ISO 26262, QNX, or Qualcomm HTP
-    production experience.
--   It does not assume that a Qualcomm HTP target is available. HTP
-    execution must be verified on supported hardware.
--   It does not promise identical performance across different SoCs,
-    runtime versions, or model architectures.
-
-## 3. High-Level Architecture
-
-``` mermaid
-flowchart TD
-    A[Trained PyTorch Model] --> B[Export to ONNX]
-    B --> C[ONNX Validation]
-    C --> D[Model Metadata and Test Vectors]
-    D --> E[Backend Interface]
-    E --> F[NVIDIA Backend]
-    E --> G[Qualcomm Backend - Planned]
-    F --> H[TensorRT on Jetson]
-    G --> I[QNN Runtime / HTP where supported]
-    H --> J[Common Output and Benchmark Layer]
-    I --> J
-    J --> K[Accuracy, Latency, Throughput, Memory]
-    K --> L[Reports and Versioned Artifacts]
+```
+PyTorch ─export_onnx.py─▶ ONNX ─validate_onnx.py─▶ validated ONNX + reference outputs
+                                                        │
+                    ┌───────────────────────────────────┘
+                    ▼
+  Image ─▶ preprocessToNCHW() ─▶ IInferenceBackend::infer() ─▶ softmax / topK
+                                   ├─ TensorRTBackend   (ENABLE_TENSORRT)
+                                   └─ QNN backend       (planned)
+                    │
+                    ▼
+  tests/numerical · inference_app --benchmark · benchmark.py report · package_artifact.py
 ```
 
-### Main layers
+| Layer | Implementation |
+|---|---|
+| Model export | `scripts/export_onnx.py` (dynamo exporter, TorchScript fallback), records versions + reference outputs |
+| Model validation | `scripts/validate_onnx.py`: checker, shape inference, op inventory, PyTorch vs ONNX Runtime numerics |
+| Backend interface | `include/inference/backend.hpp`: `Status`-based errors, explicit `BackendOptions` |
+| Runtime adapters | `src/backends/tensorrt/` (ONNX parse/build, engine cache, FP16, INT8 calibrator, DLA) |
+| Pre/postprocessing | `src/preprocessing`, `src/postprocessing`; Python mirror checked for parity |
+| Benchmarking | `src/benchmarking`, `inference_app --benchmark`, `scripts/benchmark.py` (same JSON schema) |
+| Packaging | `scripts/package_artifact.py`: SHA-256 manifest, `--verify` |
 
-  -----------------------------------------------------------------------
-  Layer                               Responsibility
-  ----------------------------------- -----------------------------------
-  Model export                        Export trained model to ONNX with
-                                      explicit input/output names and
-                                      shapes
+More detail: [docs/architecture.md](docs/architecture.md).
 
-  Model validation                    Check graph validity, operators,
-                                      shapes, dtypes, and numerical
-                                      agreement
+## 4. Repository structure
 
-  Backend interface                   Hide runtime-specific details
-                                      behind a common C++ API
-
-  Runtime adapters                    Create and execute backend-specific
-                                      inference sessions
-
-  Pre/postprocessing                  Apply consistent input preparation
-                                      and output decoding
-
-  Benchmarking                        Measure warm-up, steady-state
-                                      latency, throughput, and memory
-
-  Validation                          Compare target outputs against a
-                                      reference implementation
-
-  Packaging                           Store model, metadata, runtime
-                                      configuration, and test results
-                                      together
-  -----------------------------------------------------------------------
-
-## 4. Proposed Repository Structure
-
-``` text
-cross-platform-embedded-ai/
-├── README.md
-├── LICENSE
-├── .gitignore
-├── CMakeLists.txt
-├── configs/
-│   ├── model.yaml
-│   ├── tensorrt.yaml
-│   └── qnn.yaml
-├── models/
-│   ├── source/
-│   ├── onnx/
-│   └── artifacts/
+```
+├── CMakeLists.txt               core lib (SDK-free) + optional TensorRT backend + app + tests
+├── cmake/toolchains/            aarch64 cross toolchain
+├── configs/                     model.yaml, tensorrt.yaml, qnn.yaml (planned)
 ├── scripts/
-│   ├── export_onnx.py
-│   ├── validate_onnx.py
-│   ├── benchmark.py
-│   └── package_artifact.py
-├── include/
-│   ├── inference/
-│   ├── preprocessing/
-│   └── benchmarking/
-├── src/
-│   ├── core/
-│   ├── preprocessing/
-│   ├── postprocessing/
-│   └── backends/
-│       ├── tensorrt/
-│       └── qnn/
+│   ├── export_onnx.py           PyTorch → ONNX + metadata + reference outputs
+│   ├── validate_onnx.py         structural + numerical validation report
+│   ├── benchmark.py             ONNX Runtime benchmark; merges results into a Markdown table
+│   ├── make_calibration_set.py  images → preprocessed INT8 calibration tensors
+│   ├── package_artifact.py      versioned package with hash manifest / verification
+│   ├── run_host_pipeline.sh     everything that runs without a GPU
+│   ├── run_jetson_pipeline.sh   build, validate, benchmark and package on Jetson
+│   └── common/                  config/versions, model registry, reference preprocessing
+├── include/                     inference/, preprocessing/, postprocessing/, benchmarking/
+├── src/                         core/, preprocessing/, postprocessing/, benchmarking/,
+│                                backends/tensorrt/, app/inference_app.cpp
 ├── tests/
-│   ├── unit/
-│   ├── integration/
-│   ├── numerical/
-│   └── test_data/
-├── benchmarks/
-│   ├── results/
-│   └── reports/
-├── docker/
-├── docs/
-│   ├── architecture.md
-│   ├── deployment_jetson.md
-│   ├── deployment_qualcomm.md
-│   └── benchmark_methodology.md
-└── examples/
-    └── image_inference/
+│   ├── unit/                    C++ unit tests (dependency-free harness)
+│   ├── integration/             backend contract tests with a mock backend
+│   ├── numerical/               compiled backend vs PyTorch reference (runs on target)
+│   ├── python/                  pipeline + preprocessing tests
+│   └── test_data/               C++/Python preprocessing parity fixtures
+├── benchmarks/{results,reports}
+├── docker/                      Dockerfile.dev (host), Dockerfile.jetson (L4T TensorRT)
+├── docs/                        architecture, Jetson, Qualcomm feasibility, benchmark methodology
+├── examples/image_inference/    sample image + walkthrough
+└── .github/workflows/ci.yml     x86_64 build+test, aarch64 cross build+test (qemu), Python tests
 ```
 
-This is a proposed structure. It can be simplified initially; do not
-create empty backend folders merely to make the repository look
-complete.
+There is deliberately no `src/backends/qnn/` until QNN code exists.
 
-## 5. Model Export and Validation
+## 5. Quick start (host, no GPU)
 
-The export workflow should:
-
-1.  Load a trained PyTorch checkpoint.
-2.  Set the model to evaluation mode.
-3.  Define representative input dimensions and preprocessing.
-4.  Export to ONNX with stable input/output names.
-5.  Run ONNX graph checking and shape inference where applicable.
-6.  Execute reference and ONNX inference on the same test inputs.
-7.  Compare outputs using absolute and relative error metrics.
-8.  Record export parameters and tool versions.
-
-Example export command (adapt the script arguments to the model):
-
-``` bash
-python scripts/export_onnx.py \
-  --checkpoint models/source/model.pt \
-  --output models/onnx/model.onnx \
-  --height 640 \
-  --width 640
+```bash
+pip install -r requirements.txt          # CPU PyTorch is enough
+bash scripts/run_host_pipeline.sh        # export → validate → benchmark → package → C++ build/tests → pytest
 ```
 
-Example ONNX validation:
+Or step by step:
 
-``` bash
-python scripts/validate_onnx.py \
-  --model models/onnx/model.onnx
+```bash
+python scripts/export_onnx.py --config configs/model.yaml --output models/onnx/model.onnx
+python scripts/validate_onnx.py --model models/onnx/model.onnx
+python scripts/benchmark.py run --model models/onnx/model.onnx --output benchmarks/results/ort_cpu.json
+python scripts/benchmark.py report benchmarks/results/*.json --output benchmarks/reports/summary.md
+python scripts/package_artifact.py --model models/onnx/model.onnx --runtime-config configs/model.yaml \
+    --benchmark benchmarks/results/ort_cpu.json --target "dev host" --output models/artifacts/host_fp32
+python scripts/package_artifact.py --verify models/artifacts/host_fp32
 ```
 
-The scripts above are planned interfaces; implement and document their
-actual arguments before treating these commands as executable.
+The default model is `tiny_cnn`, a small random-weight demo classifier, so the pipeline runs without
+downloads. To use your own, pass `--checkpoint` (TorchScript or a `state_dict`) and add the
+architecture to `scripts/common/models.py`, or select `resnet18` / `mobilenet_v3_small`
+(requires `torchvision`).
 
-### Operator and tensor compatibility checklist
+### Export & validation checklist (automated where marked)
 
--   Input/output tensor names and dimensions.
--   Static versus dynamic dimensions.
--   Tensor layout (for example NCHW or NHWC).
--   Data type and quantization parameters.
--   Supported operators and operator versions.
--   Unsupported or fallback operators.
--   Preprocessing parity between reference and target.
--   Output decoding and postprocessing parity.
+- [x] input/output names, dims, static vs dynamic: validation report
+- [x] tensor layout (NCHW) and dtype: config + report
+- [x] operator inventory and custom domains: validation report
+- [x] PyTorch vs ONNX numerics (max abs/rel error, cosine, top-1): validation report
+- [x] preprocessing parity C++ ↔ Python ↔ `torch.interpolate`: unit tests
+- [ ] per-target operator support / fallback: TensorRT log on device; QNN converter output
 
-## 6. Runtime Abstraction
+## 6. Runtime abstraction
 
-The common interface should separate application code from
-vendor-specific runtime APIs.
-
-Illustrative C++ interface:
-
-``` cpp
-#pragma once
-
-#include <string>
-#include <vector>
-
-struct TensorInfo {
-    std::string name;
-    std::vector<int64_t> shape;
-    int data_type;
-};
-
+```cpp
 class IInferenceBackend {
 public:
     virtual ~IInferenceBackend() = default;
-
-    virtual bool loadModel(const std::string& model_path) = 0;
-    virtual bool infer(
-        const std::vector<float>& input,
-        std::vector<float>& output
-    ) = 0;
-
+    virtual std::string name() const = 0;
+    virtual Status loadModel(const std::string& model_path, const BackendOptions& options) = 0;
+    virtual Status infer(const std::vector<float>& input, std::vector<float>& output) = 0;
     virtual std::vector<TensorInfo> inputInfo() const = 0;
     virtual std::vector<TensorInfo> outputInfo() const = 0;
+    virtual int64_t deviceMemoryBytes() const { return -1; }
 };
 ```
 
-This is a starting point, not a finalized ABI. A production-quality
-interface will also need explicit tensor buffers, ownership and lifetime
-rules, error reporting, asynchronous execution decisions, and support
-for non-FP32 input/output types.
+The v0 contract is one FP32 input, one FP32 output, synchronous, one instance per thread. Planned
+extensions (multiple I/O, device buffers, non-FP32 I/O, async) are listed in
+[docs/architecture.md](docs/architecture.md).
 
-### Planned backends
+| Backend | Target | Runtime | Status |
+|---|---|---|---|
+| `tensorrt` | NVIDIA Jetson AGX Orin | TensorRT 8.5+ / 10.x | Implemented; compiles against TRT 10.3 + 8.6 headers; **not yet run on hardware** |
+| QNN | Supported Snapdragon/Qualcomm SoC | QNN; HTP if supported | Planned; requires compatible hardware and SDK ([feasibility](docs/deployment_qualcomm.md)) |
 
-  ---------------------------------------------------------------------------
-  Backend           Target                Runtime           Status
-  ----------------- --------------------- ----------------- -----------------
-  NVIDIA            Jetson AGX Orin       TensorRT          Initial
-                                                            implementation
-                                                            target
+## 7. Precision and quantization experiments
 
-  Qualcomm          Supported             QNN; HTP if       Planned; requires
-                    Snapdragon/Qualcomm   supported         compatible
-                    SoC                                     hardware and SDK
-  ---------------------------------------------------------------------------
+| Mode | How | Validation |
+|---|---|---|
+| FP32 | `--precision fp32` | baseline numerics + performance |
+| FP16 | `--precision fp16` | deviation vs FP32 reference, speed/memory change |
+| INT8 PTQ | `--precision int8 --calib-dir …` (entropy calibrator) | calibration manifest, accuracy drop |
+| INT8 Q/DQ / QAT | `--precision int8` on a Q/DQ ONNX model | training config + target agreement |
 
-Do not describe the Qualcomm backend as completed until a model has been
-converted, executed on the target, and validated with recorded results.
+Record for every experiment: checkpoint, dataset + calibration subset (manifest from
+`make_calibration_set.py`), input shape/batch, runtime/SDK/driver versions, precision config,
+accuracy and numerical error, latency/throughput/memory, fallbacks and warnings. INT8 support
+varies by runtime and hardware; check the scheme your target supports.
 
-## 7. Precision and Quantization Experiments
+## 8. Benchmarking methodology
 
-Evaluate precision modes independently for each supported backend.
+`inference_app --benchmark N` and `scripts/benchmark.py run` record load time, first-inference
+latency, warm-up, p50/p90/p99 (identical percentile definition in C++ and Python), throughput,
+peak RSS, device memory, and end-to-end latency when you pass an image. Full procedure:
+[docs/benchmark_methodology.md](docs/benchmark_methodology.md).
 
-  -----------------------------------------------------------------------
-  Mode                    Purpose                 Validation required
-  ----------------------- ----------------------- -----------------------
-  FP32                    Reference or baseline   Baseline output and
-                          where supported         performance
+| Platform | Backend | Precision | p50 latency | p90 latency | Throughput | Memory | Accuracy |
+|---|---|---|---|---|---|---|---|
+| Jetson AGX Orin | TensorRT | FP16 | TBD | TBD | TBD | TBD | TBD |
+| Qualcomm target | QNN / HTP | INT8 | TBD | TBD | TBD | TBD | TBD |
 
-  FP16                    Reduced precision       Accuracy deviation and
-                          inference               speed/memory change
+Only measurements from the named hardware go in this table.
 
-  INT8 PTQ                Post-training           Calibration coverage
-                          quantization using      and accuracy drop
-                          calibration data        
+## 9. Build and run
 
-  QAT                     Quantization-aware      Training configuration
-                          training workflow       and target-runtime
-                                                  agreement
-  -----------------------------------------------------------------------
+**Common:** C++17 compiler, CMake ≥ 3.18, Python 3, Git, PyTorch + ONNX tooling (host only).
+**Jetson:** a matching JetPack (CUDA + TensorRT). **Qualcomm:** supported SoC, matching QNN SDK.
+**QNX:** licensed QNX SDP, only if QNX porting is included.
 
-For each experiment, record:
+```bash
+# Host / CI (SDK-free core, app, tests)
+cmake -S . -B build && cmake --build build --parallel && ctest --test-dir build
 
--   Model/checkpoint version.
--   Dataset and calibration subset version.
--   Input resolution and batch size.
--   Runtime, SDK, compiler, and driver versions.
--   Precision and quantization configuration.
--   Accuracy metrics and numerical error.
--   Latency, throughput, and memory.
--   Unsupported operators, fallback behavior, and warnings.
+# ARM64 cross-compile (core + app + tests; run tests with qemu)
+cmake -S . -B build-arm64 -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/aarch64-linux-gnu.cmake \
+      "-DCMAKE_CROSSCOMPILING_EMULATOR=qemu-aarch64;-L;/usr/aarch64-linux-gnu"
 
-INT8 support and calibration requirements vary by runtime and hardware.
-Confirm the supported quantization scheme for the selected target
-instead of assuming one configuration works everywhere.
-
-## 8. Benchmarking Methodology
-
-A useful benchmark must distinguish initialization and warm-up from
-steady-state inference.
-
-Recommended measurements:
-
--   Model load / engine creation time.
--   First-inference latency.
--   Warm-up duration and iteration count.
--   p50, p90, and p99 inference latency.
--   Throughput (frames or samples per second).
--   Peak and steady-state memory.
--   CPU utilization and accelerator utilization, where available.
--   End-to-end latency including preprocessing and postprocessing.
--   Accuracy or numerical deviation against the reference.
-
-Run repeated trials under documented power, clock, thermal, and device
-conditions. Report the input shape, batch size, precision, and runtime
-versions alongside every result.
-
-Example result table:
-
-  ---------------------------------------------------------------------------------------
-  Platform   Backend    Precision         p50       p90   Throughput    Memory   Accuracy
-                                      latency   latency                        
-  ---------- ---------- ----------- --------- --------- ------------ --------- ----------
-  Jetson AGX TensorRT   FP16              TBD       TBD          TBD       TBD        TBD
-  Orin                                                                         
-
-  Qualcomm   QNN / HTP  INT8              TBD       TBD          TBD       TBD        TBD
-  target                                                                       
-  ---------------------------------------------------------------------------------------
-
-Only populate this table with measurements collected on the named
-hardware. Do not estimate or fabricate benchmark values.
-
-## 9. Build and Run
-
-### Prerequisites
-
-The exact requirements depend on the target device and installed SDK.
-
-Common development tools:
-
--   C++17 compiler.
--   CMake.
--   Python 3.
--   Git.
--   PyTorch and ONNX tooling for export and validation.
-
-Target-specific requirements:
-
--   **Jetson:** compatible JetPack, CUDA, and TensorRT versions.
--   **Qualcomm:** supported SoC/device, matching QNN SDK/runtime, and
-    target-specific deployment tools.
--   **QNX:** a licensed/available QNX development environment and target
-    or supported simulator, if QNX porting is included.
-
-Check vendor compatibility matrices before selecting versions. Do not
-assume that SDKs from different platform releases are interchangeable.
-
-### Build (illustrative)
-
-``` bash
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build --parallel
+# Jetson, with TensorRT
+cmake -S . -B build -DENABLE_TENSORRT=ON && cmake --build build --parallel
+./build/inference_app --list-backends
+./build/inference_app --backend tensorrt --model models/onnx/model.onnx --precision fp16 \
+    --cache models/artifacts/model_fp16.engine --input examples/image_inference/sample.ppm \
+    --benchmark 1000 --warmup 50 --platform-name "Jetson AGX Orin, MAXN" \
+    --result-json benchmarks/results/tensorrt_fp16.json
 ```
 
-The build will only succeed after the relevant backend dependencies and
-CMake targets have been implemented and configured.
+Full Jetson walkthrough: [docs/deployment_jetson.md](docs/deployment_jetson.md), or run
+`PLATFORM_NAME="…" bash scripts/run_jetson_pipeline.sh`.
 
-### Run (illustrative)
+## 10. Automated testing
 
-``` bash
-./build/inference_app \
-  --model models/onnx/model.onnx \
-  --backend tensorrt \
-  --input examples/sample.jpg
+| Level | What | Where | Runs in CI |
+|---|---|---|---|
+| Unit | types/status, preprocessing (resize, normalisation, BGR/RGB, layout, PPM I/O, invalid input), postprocessing, latency statistics | `tests/unit` | ✅ x86_64 + aarch64 (qemu) |
+| Integration | factory, load errors, end-to-end pipeline, 10k repeated inferences, recovery after invalid input, resource cleanup (mock backend) | `tests/integration` | ✅ |
+| Parity | C++ ↔ Python preprocessing (max err about 2e-7), Python ↔ `torch.interpolate` | `tests/unit`, `tests/python` | ✅ |
+| Numerical | PyTorch vs ONNX Runtime; mismatch detection | `tests/python` | ✅ |
+| Numerical (target) | PyTorch vs TensorRT FP32/FP16/INT8 with per-precision tolerances | `tests/numerical` | on device only (skips otherwise) |
+| Packaging | manifest generation, verification, tamper detection | `tests/python` | ✅ |
+| Stability | long-duration runs, memory growth on device | planned | — |
+
+## 11. Reproducible artifacts
+
 ```
-
-The executable and command-line options are planned examples. Update
-this section to match the actual application interface once implemented.
-
-## 10. Automated Testing
-
-Recommended test levels:
-
-### Unit tests
-
--   Preprocessing and normalization.
--   Tensor shape and layout conversion.
--   Postprocessing and output decoding.
--   Quantization/dequantization helpers.
--   Configuration parsing and error handling.
-
-### Numerical tests
-
--   PyTorch versus ONNX.
--   ONNX versus TensorRT.
--   ONNX/reference versus QNN on a supported target.
--   FP32 versus FP16/INT8 output deviation.
-
-### Integration tests
-
--   Model loading and inference.
--   Invalid model/configuration handling.
--   Repeated inference and resource cleanup.
--   Multiple input shapes if dynamic shapes are supported.
-
-### Stability tests
-
--   Long-duration inference.
--   Memory growth and resource leaks.
--   Recovery from invalid inputs and runtime errors.
--   Thread-safety tests if concurrent execution is supported.
-
-Use tolerances appropriate to the model and precision. A single
-universal tolerance is not suitable for every output type or
-quantization mode.
-
-## 11. Reproducible Artifacts
-
-A deployable artifact should include more than the compiled model.
-
-Suggested package contents:
-
-``` text
 artifact/
 ├── model.onnx
-├── compiled_engine_or_context/
-├── model_metadata.json
+├── compiled/                 engine / context binary (backend-specific, optional)
+├── model_metadata.json       export parameters, shapes, tool versions
 ├── preprocessing.json
 ├── runtime_config.json
-├── version_manifest.json
 ├── validation_report.json
-└── benchmark_report.json
+├── benchmark_report.json
+└── version_manifest.json     SHA-256 of every file, source revision, versions, target, precision
 ```
 
-The manifest should record model and artifact hashes, source revision,
-export parameters, runtime/SDK versions, target hardware, precision, and
-build timestamp. Store only files that are actually required by the
-selected backend.
+`package_artifact.py --verify <dir>` re-hashes everything and fails on missing, modified or unlisted files.
 
-## 12. Development Roadmap
+## 12. Development roadmap (90 days)
 
-The following is a proposed 90-day learning and implementation plan.
-Adjust it to hardware access and available weekly time.
+| Phase | Days | Focus | Deliverable |
+|---|---|---|---|
+| 1 | 1–20 | ONNX export, graph inspection, operator compatibility, tensor layouts | Reproducible export + numerical validation ✅ |
+| 2 | 21–35 | FP32/FP16/INT8, PTQ calibration, QAT fundamentals | Precision comparison report on an available backend |
+| 3 | 36–50 | Embedded C++, Linux/QNX concepts, threads, IPC, memory ownership | Robust C++ inference app; QNX port only if the environment is available |
+| 4 | 51–65 | Runtime profiling, CPU/accelerator execution, memory and latency | Benchmark harness ✅ + profiling report |
+| 5 | 66–80 | CMake, ARM64 cross-compilation, packaging, CI | Reproducible target build ✅ + versioned artifacts ✅ |
+| 6 | 81–90 | Stability, error handling, regression testing, documentation | Demonstrable end-to-end release candidate |
 
-  ----------------------------------------------------------------------------
-  Phase                         Timeline Focus                Deliverable
-  ---------------- --------------------- -------------------- ----------------
-  1                           Days 1--20 ONNX export, graph   Reproducible
-                                         inspection, operator export and
-                                         compatibility,       numerical
-                                         tensor layouts       validation
+Weekly allocation (about 30–32 h): QNN and platform deployment 8, embedded C++/QNX 6, quantization and
+validation 5, implementation and integration 10, tests and docs 3. If time is short, prioritise the Jetson
+path, ONNX numerical validation, benchmark automation and a clear QNN feasibility study.
 
-  2                          Days 21--35 FP32/FP16/INT8       Precision
-                                         concepts, PTQ        comparison
-                                         calibration, QAT     report on an
-                                         fundamentals         available
-                                                              backend
+## 13. Demonstration plan
 
-  3                          Days 36--50 Embedded C++,        Robust C++
-                                         Linux/QNX concepts,  inference
-                                         threads, IPC, memory application; QNX
-                                         ownership            port only if
-                                                              environment is
-                                                              available
+1. Trained model exported to ONNX (`export_onnx.py`).
+2. Automated validation against PyTorch (`validate_onnx.py`, CI).
+3. Working Jetson/TensorRT inference (`inference_app`).
+4. Runtime-independent application interface (`IInferenceBackend`).
+5. FP16 and, if supported, INT8 accuracy/performance comparisons.
+6. Benchmark report with recorded conditions.
+7. Automated tests + verified deployment package.
+8. A QNN result only if executed on supported hardware.
 
-  4                          Days 51--65 Runtime profiling,   Benchmark
-                                         CPU/accelerator      harness and
-                                         execution, memory    profiling report
-                                         and latency          
+Demo video: model load → inference → measured latency → benchmark report, with device and software
+versions on screen.
 
-  5                          Days 66--80 CMake, ARM64         Reproducible
-                                         cross-compilation,   target build and
-                                         packaging, CI        versioned
-                                         validation           artifacts
+## 14. Resume evidence
 
-  6                          Days 81--90 Stability, error     Demonstrable
-                                         handling, regression end-to-end
-                                         testing,             release
-                                         documentation        candidate
-  ----------------------------------------------------------------------------
+Use only the statements that match completed, measured work:
 
-### Suggested weekly allocation
+- Built a C++ inference abstraction to deploy ONNX models across embedded inference runtimes.
+- Implemented TensorRT deployment on Jetson with automated numerical validation against a reference model.
+- Benchmarked FP32/FP16/INT8, reporting accuracy deviation, latency percentiles, throughput and memory.
+- Added reproducible model packaging and automated regression tests, with ARM64 cross-compilation in CI.
 
-For a schedule of approximately 30--32 hours per week:
-
--   QNN and platform deployment: 8 hours.
--   Embedded C++ / QNX concepts: 6 hours.
--   Quantization and model validation: 5 hours.
--   Implementation and integration: 10 hours.
--   Tests and documentation: 3 hours.
-
-If less time is available, prioritize a working Jetson path, ONNX
-numerical validation, benchmark automation, and a clear QNN feasibility
-study over superficial coverage of every platform.
-
-## 13. Demonstration Plan
-
-A credible portfolio demonstration should show:
-
-1.  A trained model exported to ONNX.
-2.  Automated validation against the source framework.
-3.  A working Jetson/TensorRT inference path.
-4.  A common application interface independent of the runtime.
-5.  FP16 and, if supported, INT8 accuracy/performance comparisons.
-6.  A benchmark report with reproducible conditions.
-7.  Automated tests and a versioned deployment package.
-8.  A Qualcomm/QNN result only if executed on supported hardware.
-
-A short demo video can show model loading, inference, measured latency,
-and the benchmark report. Include device and software versions so that
-results can be reproduced.
-
-## 14. Resume Evidence
-
-Once the work is implemented and measured, describe it using concrete
-evidence, for example:
-
--   Built a C++ inference abstraction to deploy ONNX models across
-    embedded inference runtimes.
--   Implemented TensorRT deployment on Jetson and automated numerical
-    validation against a reference model.
--   Benchmarked FP32/FP16/INT8 configurations, reporting accuracy
-    deviation, latency percentiles, throughput, and memory.
--   Added reproducible model packaging and automated regression tests.
-
-Use only the statements that match completed work. Keep Qualcomm QNN,
-HTP, and QNX as "learning," "prototype," or "implemented" according to
-the actual level of validation.
+Keep Qualcomm QNN, HTP and QNX as "learning", "prototype" or "implemented" according to the actual
+level of validation.
 
 ## 15. References
 
--   [ONNX documentation](https://onnx.ai/)
--   [NVIDIA TensorRT
-    documentation](https://docs.nvidia.com/deeplearning/tensorrt/)
--   [Qualcomm developer documentation](https://docs.qualcomm.com/)
--   [QNX developer resources](https://www.qnx.com/developers/)
+ONNX documentation · NVIDIA TensorRT documentation · Qualcomm developer documentation · QNX developer
+resources. Always use the docs for the exact SDK, runtime, hardware and OS versions in use.
 
-Always consult the documentation for the exact SDK, runtime, hardware,
-and operating-system versions being used.
+## 16. Current status checklist
 
-## 16. Current Status Checklist
+- [ ] Select and document the baseline model and dataset *(demo `tiny_cnn` in place; real model TBD)*
+- [x] Implement PyTorch-to-ONNX export
+- [x] Implement ONNX graph and numerical validation
+- [x] Define and test the C++ backend interface
+- [ ] Implement TensorRT backend on Jetson *(code done + header-checked; run on device)*
+- [x] Add preprocessing and postprocessing parity tests
+- [x] Implement benchmark collection and report generation
+- [ ] Evaluate FP16 *(on Jetson)*
+- [ ] Evaluate INT8 PTQ with a documented calibration set *(tooling ready)*
+- [ ] Investigate QNN operator support and conversion workflow
+- [ ] Execute QNN inference on supported Qualcomm hardware
+- [x] Add ARM64 cross-compilation and packaging *(core + tests cross-built and run under qemu)*
+- [ ] Add stability and regression tests *(regression + repeated-inference tests done; long-duration on device pending)*
+- [ ] Document actual results, limitations and reproducibility steps
 
-Update this checklist as implementation progresses.
-
--   [ ] Select and document the baseline model and dataset.
--   [ ] Implement PyTorch-to-ONNX export.
--   [ ] Implement ONNX graph and numerical validation.
--   [ ] Define and test the C++ backend interface.
--   [ ] Implement TensorRT backend on Jetson.
--   [ ] Add preprocessing and postprocessing parity tests.
--   [ ] Implement benchmark collection and report generation.
--   [ ] Evaluate FP16.
--   [ ] Evaluate INT8 PTQ with a documented calibration set.
--   [ ] Investigate QNN operator support and conversion workflow.
--   [ ] Execute QNN inference on supported Qualcomm hardware.
--   [ ] Add ARM64 cross-compilation and packaging.
--   [ ] Add stability and regression tests.
--   [ ] Document actual results, limitations, and reproducibility steps.
-
-------------------------------------------------------------------------
-
-**Principle:** prioritize measured, reproducible deployment results over
-a long list of claimed platform integrations.
+**Principle:** prioritise measured, reproducible deployment results over a long list of claimed
+platform integrations.
