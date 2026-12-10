@@ -1,0 +1,13 @@
+# Host-side tooling (export, validation, benchmarking, packaging, tests).
+# Versions below are the ones this repository was last verified with; newer
+# releases usually work, but record what you actually use in your results.
+numpy>=1.26
+pyyaml>=6.0
+onnx>=1.16            # verified 1.23.2
+onnxruntime>=1.18     # verified 1.29.0  (on Jetson use NVIDIA's onnxruntime-gpu build if needed)
+onnxscript>=0.2       # required by torch.onnx dynamo exporter; verified 0.7.2
+torch>=2.2            # verified 2.15.0 (CPU is enough for export)
+pytest>=8.0
+# optional:
+# torchvision         # resnet18 / mobilenet_v3_small in scripts/common/models.py
+# pillow              # non-PPM images in make_calibration_set.py
